@@ -5,12 +5,11 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
-concurrency:
-  group: cask-publish
-  cancel-in-progress: false
-
 jobs:
   source:
+    concurrency:
+      group: cask-pages
+      cancel-in-progress: false
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -30,8 +29,9 @@ jobs:
           set -eu
           node --check jinsb/tweak.js
           node jinsb/build.cjs
-          node -e "require('./public/stable.json'); require('./public/repo.json')"
+          node jinsb/check.cjs
         env:
+          CASK_APPS: ${{ vars.CASK_APPS }}
           BASE_URL: ${{ steps.pages.outputs.base_url }}
       - uses: actions/upload-pages-artifact@v4
         with:
@@ -39,8 +39,18 @@ jobs:
       - uses: actions/deploy-pages@v4
         id: deploy
 
+      - name: Verify published index, packages and icon
+        env:
+          BASE_URL: ${{ steps.pages.outputs.base_url }}
+        run: |
+          for attempt in {1..10}; do
+            if node jinsb/check.cjs --live; then exit 0; fi
+            sleep 12
+          done
+          exit 1
+
   native:
-    runs-on: ubuntu-latest
+    runs-on: macos-15
     permissions:
       contents: write
     steps:
@@ -52,9 +62,20 @@ jobs:
           export THEOS="$RUNNER_TEMP/theos"
           echo "THEOS=$THEOS" >> "$GITHUB_ENV"
           git clone --recursive --depth 1 https://github.com/theos/theos.git "$THEOS"
-          git clone --depth 1 https://github.com/theos/sdks.git "$RUNNER_TEMP/sdks"
+          sdkroot="$RUNNER_TEMP/cask-sdk"
+          git init -q "$sdkroot"
+          git -C "$sdkroot" remote add origin https://github.com/theos/sdks.git
+          git -C "$sdkroot" sparse-checkout set iPhoneOS16.5.sdk
+          git -C "$sdkroot" fetch --filter=blob:none --depth 1 origin d9004f49af1355678ab87e4820a2761901a5a617
+          git -C "$sdkroot" checkout --detach FETCH_HEAD
+          sdk="$sdkroot/iPhoneOS16.5.sdk"
           mkdir -p "$THEOS/sdks"
-          cp -R "$RUNNER_TEMP"/sdks/iPhoneOS*.sdk "$THEOS/sdks/"
+          ln -s "$sdk" "$THEOS/sdks/iPhoneOS16.5.sdk"
+          for fw in Preferences SpringBoardServices; do
+            stub="$sdk/System/Library/PrivateFrameworks/$fw.framework/$fw.tbd"
+            test -s "$stub" || { echo "Missing $stub"; exit 1; }
+            grep -q arm64e "$stub"
+          done
           xcrun --sdk iphoneos --show-sdk-path
       - name: Stage and verify
         run: |
@@ -64,7 +85,7 @@ jobs:
           }
           lint .
           export PATH="$(brew --prefix make)/libexec/gnubin:$PATH"
-          make -j2 stage ARCHS="arm64 arm64e" THEOS_PACKAGE_SCHEME=rootless FINALPACKAGE=1
+          make -j2 stage TARGET=iphone:clang:16.5:15.0 SDKVERSION=16.5 ARCHS="arm64 arm64e" THEOS_PACKAGE_SCHEME=rootless FINALPACKAGE=1
           stage=.theos/_
           lint "$stage"
           lib=$(find "$stage" -name Cask3.dylib -type f -print -quit)
