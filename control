@@ -1,0 +1,10 @@
+Package: com.ryannair05.cask3
+Name: Cask 3
+Architecture: iphoneos-arm64
+Description: Animated table scrolling
+Maintainer: Ryan Nair
+Author: Ryan Nair
+Section: Tweaks
+Depends: firmware (>= 15.0), preferenceloader
+Replaces: com.ryannair05.cask2
+Version: 1.0.3+rootlessru1
