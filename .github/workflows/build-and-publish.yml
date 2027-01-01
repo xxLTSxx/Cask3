@@ -1,0 +1,89 @@
+name: Cask 3
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: cask-publish
+  cancel-in-progress: false
+
+jobs:
+  source:
+    runs-on: macos-15
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}stable.json
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/configure-pages@v5
+        id: pages
+      - run: |
+          set -eu
+          node --check jinsb/tweak.js
+          node jinsb/build.cjs
+          node -e "require('./public/stable.json'); require('./public/repo.json')"
+        env:
+          BASE_URL: ${{ steps.pages.outputs.base_url }}
+      - uses: actions/upload-pages-artifact@v4
+        with:
+          path: public
+      - uses: actions/deploy-pages@v4
+        id: deploy
+
+  native:
+    runs-on: macos-15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+      - name: Theos and iOS SDK
+        run: |
+          set -eu
+          brew install ldid make
+          export THEOS="$RUNNER_TEMP/theos"
+          echo "THEOS=$THEOS" >> "$GITHUB_ENV"
+          git clone --recursive --depth 1 https://github.com/theos/theos.git "$THEOS"
+          git clone --depth 1 https://github.com/theos/sdks.git "$RUNNER_TEMP/sdks"
+          mkdir -p "$THEOS/sdks"
+          cp -R "$RUNNER_TEMP"/sdks/iPhoneOS*.sdk "$THEOS/sdks/"
+          xcrun --sdk iphoneos --show-sdk-path
+      - name: Stage and verify
+        run: |
+          set -euo pipefail
+          lint() {
+            while IFS= read -r -d '' p; do plutil -lint "$p"; done < <(find "$1" -name '*.plist' -type f -print0)
+          }
+          lint .
+          export PATH="$(brew --prefix make)/libexec/gnubin:$PATH"
+          make -j2 stage ARCHS="arm64 arm64e" THEOS_PACKAGE_SCHEME=rootless FINALPACKAGE=1
+          stage=.theos/_
+          lint "$stage"
+          lib=$(find "$stage" -name Cask3.dylib -type f -print -quit)
+          prefs=$(find "$stage" -name cask3prefs.bundle -type d -print -quit)
+          test -n "$lib" && test -f "$prefs/Info.plist" || exit 1
+          for bin in "$lib" "$prefs/cask3prefs"; do
+            file "$bin" | grep Mach-O
+            lipo -info "$bin"
+            lipo -verify_arch arm64 arm64e "$bin"
+          done
+          cp "$lib" Cask3.dylib
+          cp LICENSE "$stage/"
+          (cd "$stage" && zip -qry "$GITHUB_WORKSPACE/Cask3-rootless.zip" .)
+      - name: Release native files separately
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version=$(awk '/^Version:/{print $2}' control)
+          gh release create "native-$version-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" \
+            Cask3.dylib Cask3-rootless.zip --target "$GITHUB_SHA" \
+            --title "Cask 3 $version · native $GITHUB_RUN_NUMBER" \
+            --notes "Theos rootless, arm64 + arm64e. Для jinsb используйте stable.json на Pages."
